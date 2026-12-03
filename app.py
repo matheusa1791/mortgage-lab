@@ -6,9 +6,16 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from assumptions import BUYER_PROFILES, DEFAULT_DEBT_SERVICE_LIMIT, MORTGAGE_MEASURES_URL
+from assumptions import (
+    BUYER_PROFILES,
+    DEFAULT_DEBT_SERVICE_LIMIT,
+    MORTGAGE_MEASURES_URL,
+    STAMP_DUTY_RATES_URL,
+    VAT_EXCLUSIVE_URL,
+)
 from dashboard import balance_chart, breakdown_chart, duration, euro, schedule_frame
-from mortgage import Mortgage, Projection, assess_affordability, project
+from mortgage import Mortgage, Projection, RateChange, assess_affordability, borrowing_limits, project
+from purchase_costs import estimate_stamp_duty
 
 APP_DIR = Path(__file__).resolve().parent
 CHART_CONFIG = {"displayModeBar": False, "responsive": True}
@@ -118,10 +125,9 @@ def compare(loan: Mortgage, baseline: Projection) -> None:
 
 def simulate(loan: Mortgage, baseline: Projection) -> None:
     section("Stress test your mortgage",
-            "Model a permanent rate increase, monthly overpayments, or both together.")
+            "Model a fixed-rate expiry, a later rate increase and monthly overpayments.")
     with st.container(border=True, key="simulation_controls"):
         left, middle, right = st.columns(3)
-        max_increase = 100.0 - loan.annual_rate
         with left:
             # Keep the widget's range stable when changing the base mortgage.
             shock = st.number_input("Rate increase (percentage points)", 0.0, 100.0, 1.0, 0.25,
@@ -131,17 +137,36 @@ def simulate(loan: Mortgage, baseline: Projection) -> None:
         with right:
             extra = st.number_input("Monthly overpayment (€)", 0.0, 100_000_000.0, 200.0, 50.0,
                                     format="%.2f", key="extra")
-        if loan.annual_rate + shock > 100.0:
-            st.error(f"Choose a rate increase of at most {max_increase:.2f} percentage points.")
-            return
-        if shock and reset > loan.term_months:
-            st.error(f"Choose a rate increase month from 1 to {loan.term_months}.")
-            return
-    result = project(loan, extra_monthly=extra, rate_increase=shock, reset_month=reset if shock else 1)
-    shock_applied = bool(shock and reset <= result.months)
-    if shock and not shock_applied:
-        st.info("The simulated mortgage is paid off before the requested rate increase.")
-    reference_month = reset if shock_applied else 1
+        rate_changes = ()
+        if st.toggle("Model a fixed-rate period", key="enable_fixed"):
+            fixed, follow_on = st.columns(2)
+            with fixed:
+                fixed_months = st.number_input("Fixed period (months)", 1, 599, 24, key="fixed_months")
+            with follow_on:
+                follow_on_rate = st.number_input("Rate after fixed period (%)", 0.0, 100.0, 4.25,
+                                                0.05, format="%.2f", key="follow_on_rate")
+            if fixed_months >= loan.term_months:
+                st.error("Choose a fixed period shorter than the mortgage term.")
+                return
+            if shock and reset <= fixed_months:
+                st.error("Set the rate increase to start after the fixed period, or set it to zero.")
+                return
+            rate_changes = (RateChange(fixed_months + 1, follow_on_rate),)
+    if shock and reset > loan.term_months:
+        st.error(f"Choose a rate increase month from 1 to {loan.term_months}.")
+        return
+    try:
+        result = project(loan, extra_monthly=extra, rate_increase=shock,
+                         reset_month=reset if shock else 1, rate_changes=rate_changes)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    events = {change.month for change in rate_changes}
+    if shock:
+        events.add(reset)
+    if any(month > result.months for month in events):
+        st.info("The mortgage is paid off before one or more planned rate changes.")
+    reference_month = max((month for month in events if month <= result.months), default=1)
     scheduled_payment = result.schedule[reference_month - 1].scheduled_payment
     metrics([
         ("Scheduled repayment", euro(scheduled_payment),
@@ -150,6 +175,12 @@ def simulate(loan: Mortgage, baseline: Projection) -> None:
         ("Interest change", euro(result.interest - baseline.interest), "Compared with base"),
         ("Time to repay", duration(result.months), f"Base term · {duration(baseline.months)}"),
     ])
+    if rate_changes:
+        st.dataframe(pd.DataFrame([
+            (month, f"{result.schedule[month - 1].annual_rate:.2f}%",
+             euro(result.schedule[month - 1].scheduled_payment))
+            for month in sorted({1, *events}) if month <= result.months
+        ], columns=["Month", "Annual rate", "Scheduled repayment"]), hide_index=True, width="stretch")
     with st.container(border=True, key="simulation_chart"):
         section("Balance under stress", "Overpayments start in month 1 and reduce the balance immediately.")
         st.plotly_chart(balance_chart({"Base mortgage": baseline, "Simulation": result}),
@@ -161,16 +192,25 @@ def simulate(loan: Mortgage, baseline: Projection) -> None:
 
 
 def affordability(loan: Mortgage) -> None:
-    section("Affordability assessment", "Screen the base loan against your income and existing debt.")
+    section("Affordability assessment", "Screen the base loan against take-home pay, living costs and debt.")
     with st.container(border=True, key="affordability_controls"):
         first, second, third = st.columns(3)
         with first:
             income = st.number_input("Gross annual household income (€)", 0.0, 100_000_000.0,
                                      110_000.0, 1_000.0, format="%.2f", key="income")
         with second:
+            net_income = st.number_input("Net annual household income (€)", 0.0, 100_000_000.0,
+                                         76_000.0, 1_000.0, format="%.2f", key="net_income",
+                                         help="Combined annual take-home pay after taxes and deductions.")
+        with third:
             commitments = st.number_input("Existing monthly debt payments (€)", 0.0, 100_000_000.0,
                                           350.0, 50.0, format="%.2f", key="commitments")
-        with third:
+        expenses, category = st.columns(2)
+        with expenses:
+            living = st.number_input("Monthly living expenses (€)", 0.0, 100_000_000.0,
+                                     3_250.0, 50.0, format="%.2f", key="living_costs",
+                                     help="Include regular costs that continue after purchase. Enter debt payments separately.")
+        with category:
             buyer = st.selectbox("Buyer category", [*BUYER_PROFILES, "Custom"])
     ltv_default, lti_default = BUYER_PROFILES.get(buyer, (90.0, 4.0))
     with st.expander("Edit screening assumptions"):
@@ -195,16 +235,21 @@ def affordability(loan: Mortgage) -> None:
         st.info("Enter gross annual household income above €0 to run the assessment.")
         return
     try:
-        base = assess_affordability(loan, income, commitments, limit)
-        stressed = assess_affordability(loan, income, commitments, limit, shock)
+        base = assess_affordability(loan, income, commitments, limit, net_annual_income=net_income,
+                                    monthly_living_expenses=living)
+        stressed = assess_affordability(loan, income, commitments, limit, shock,
+                                        net_annual_income=net_income, monthly_living_expenses=living)
+        limits = borrowing_limits(loan, income, ltv_limit, lti_limit, stressed)
     except ValueError as exc:
         st.error(str(exc))
         return
+    limiting_factor, combined_limit = limits.binding
+    limit_gap = combined_limit - loan.principal
     metrics([
-        ("Base debt service", f"{base.debt_to_income:.1f}%", f"{euro(base.monthly_debt)} monthly debt"),
+        ("Estimated borrowing limit", euro(combined_limit, 0), f"Limited by {limiting_factor.lower()}"),
         ("Stressed debt service", f"{stressed.debt_to_income:.1f}%", f"At {loan.annual_rate + shock:.2f}% interest"),
-        ("Stressed headroom", euro(stressed.payment_headroom), f"Against your {limit:g}% budget"),
-        ("Loan-to-income", f"{base.loan_to_income:.2f}×", "Based on gross annual income"),
+        ("Stressed budget headroom", euro(stressed.payment_headroom), "Against the tighter payment budget"),
+        ("Cash left after stress", euro(stressed.net_cash_remaining), "After living costs and debt"),
     ])
     rows = [
         ("Loan-to-value", loan.ltv, ltv_limit, "%"),
@@ -218,15 +263,61 @@ def affordability(loan: Mortgage) -> None:
          "Within reference" if value <= threshold or isclose(value, threshold) else "Above reference")
         for name, value, threshold, unit in rows
     ], columns=["Measure", "Your scenario", "Reference", "Result"]), hide_index=True, width="stretch")
+    lti_text = f" · LTI {euro(limits.lti, 0)}" if limits.lti is not None else ""
+    st.markdown(
+        f"**Borrowing limits** · LTV {euro(limits.ltv, 0)}{lti_text} · "
+        f"Stressed repayment affordability {euro(limits.repayment, 0)}"
+    )
+    if limit_gap < -0.005:
+        st.warning(f"The requested loan exceeds this estimate by {euro(-limit_gap)}.")
     st.caption(
-        f"Your {limit:g}% gross debt-service budget leaves {euro(base.payment_budget)} per month "
-        f"for the mortgage. At the stressed rate this payment supports a loan of about "
-        f"{euro(stressed.budget_loan, 0)} before applying LTV or LTI references."
+        f"The monthly mortgage budget is {euro(base.payment_budget)}. It uses the smaller of the "
+        "gross debt-service allowance and the cash available after living costs and existing debt."
     )
     st.caption(
         "Illustrative planning screen. The gross debt-service limit is user-defined. "
-        "Allowances, exemptions, tax, living expenses and lender underwriting are outside this model. "
+        "Allowances, exemptions and lender-specific underwriting are outside this model. "
         f"[Central Bank of Ireland mortgage measures]({MORTGAGE_MEASURES_URL})."
+    )
+
+
+def purchase_costs(loan: Mortgage, baseline: Projection) -> None:
+    section("Purchase costs", "Estimate the cash needed upfront and the monthly cost with insurance.")
+    with st.container(border=True, key="purchase_controls"):
+        first, second, third = st.columns(3)
+        with first:
+            legal = st.number_input("Legal and conveyancing (€)", 0.0, 100_000.0, 1_800.0, 100.0)
+        with second:
+            valuation = st.number_input("Valuation (€)", 0.0, 100_000.0, 150.0, 25.0)
+        with third:
+            lender = st.number_input("Upfront lender fees (€)", 0.0, 100_000.0, 0.0, 50.0)
+        first, second, third = st.columns(3)
+        with first:
+            protection = st.number_input("Mortgage protection per month (€)", 0.0, 10_000.0, 25.0, 5.0)
+        with second:
+            home = st.number_input("Home insurance per year (€)", 0.0, 100_000.0, 480.0, 25.0)
+        with third:
+            vat = st.number_input("VAT included in property price (€)", 0.0, 100_000_000.0, 0.0,
+                                  500.0, key="purchase_vat",
+                                  help="Enter the VAT amount shown for the purchase, if applicable.")
+    if vat >= loan.property_value:
+        st.error("The VAT amount must be below the property value.")
+        return
+    duty = estimate_stamp_duty(loan.property_value - vat)
+    fees = legal + valuation + lender
+    monthly_insurance = protection + home / 12
+    metrics([
+        ("Estimated cash upfront", euro(loan.deposit + duty + fees), "Deposit, stamp duty and fees"),
+        ("Stamp duty", euro(duty), "Standard residential purchase"),
+        ("Other upfront fees", euro(fees), "Legal, valuation and lender fees"),
+        ("Monthly cost with insurance", euro(baseline.initial_payment + monthly_insurance),
+         f"Includes {euro(monthly_insurance)} estimated insurance"),
+    ])
+    st.caption(
+        "Fee and premium inputs are editable examples. Enter your quotes and include recurring "
+        "insurance in living costs if you want it included in the affordability screen. "
+        f"[Revenue stamp duty rates]({STAMP_DUTY_RATES_URL}) · "
+        f"[VAT-exclusive consideration]({VAT_EXCLUSIVE_URL})"
     )
 
 
@@ -257,7 +348,7 @@ def main() -> None:
         ("Total repayment", euro(baseline.total_paid), "Principal and interest"),
         ("Loan-to-value", f"{loan.ltv:.1f}%", f"{euro(loan.principal, 0)} borrowed"),
     ])
-    tabs = st.tabs(["Overview", "Compare", "Stress test", "Affordability"])
+    tabs = st.tabs(["Overview", "Compare", "Stress test", "Affordability", "Purchase costs"])
     with tabs[0]:
         overview(loan, baseline)
     with tabs[1]:
@@ -266,7 +357,9 @@ def main() -> None:
         simulate(loan, baseline)
     with tabs[3]:
         affordability(loan)
-    st.html('<div class="footer">Illustrative monthly repayment model. Fees, insurance and overpayment charges are excluded.</div>')
+    with tabs[4]:
+        purchase_costs(loan, baseline)
+    st.html('<div class="footer">Illustrative model. Mortgage repayment metrics exclude fees, insurance and overpayment charges.</div>')
 
 
 if __name__ == "__main__":

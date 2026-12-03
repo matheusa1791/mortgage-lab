@@ -14,3 +14,12 @@ BUYER_PROFILES = {
 
 # Illustrative planning preference. Lenders perform their own assessments.
 DEFAULT_DEBT_SERVICE_LIMIT = 35.0
+
+STAMP_DUTY_RATES_URL = "https://www.revenue.ie/en/property/stamp-duty/residential-property/rates.aspx"
+VAT_EXCLUSIVE_URL = (
+    "https://www.revenue.ie/en/property/stamp-duty/consideration/vat-exclusive-consideration.aspx"
+)
+
+# Standard residential purchase bands effective 2 October 2024.
+# Each pair contains the upper band limit and the marginal percentage.
+STAMP_DUTY_BANDS = ((1_000_000, 1.0), (1_500_000, 2.0), (None, 6.0))

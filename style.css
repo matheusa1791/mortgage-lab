@@ -18,7 +18,7 @@
 [data-testid="stVerticalBlockBorderWrapper"] { background: white; }
 .st-key-loan_inputs, .st-key-balance_panel, .st-key-breakdown_panel,
 .st-key-comparison_chart, .st-key-simulation_controls, .st-key-simulation_chart,
-.st-key-affordability_controls {
+.st-key-affordability_controls, .st-key-purchase_controls {
   background: white; border-radius: 16px;
 }
 .mast {

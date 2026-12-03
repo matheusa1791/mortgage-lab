@@ -51,6 +51,12 @@ class Instalment:
 
 
 @dataclass(frozen=True)
+class RateChange:
+    month: int
+    annual_rate: float
+
+
+@dataclass(frozen=True)
 class Projection:
     schedule: tuple[Instalment, ...]
     initial_payment: float
@@ -87,29 +93,44 @@ def project(
     extra_monthly: float = 0,
     rate_increase: float = 0,
     reset_month: int = 1,
+    rate_changes: tuple[RateChange, ...] = (),
 ) -> Projection:
-    """Apply a permanent rate increase in the specified month, before interest accrues.
+    """Apply scheduled rates and an optional permanent uplift before monthly interest.
 
-    Extra payments reduce principal immediately. The payment is re-amortised
-    only at a rate reset, using the remaining balance and original maturity.
+    Each rate change supplies the new annual rate before the uplift. Extra payments
+    reduce principal immediately. A recast uses the balance and original maturity.
     """
     _validate_amount(extra_monthly, "Monthly overpayment", 0, 100_000_000)
     _validate_amount(rate_increase, "Rate increase", 0, 100)
-    _validate_amount(loan.annual_rate + rate_increase, "Rate after increase", 0, 100)
     if type(reset_month) is not int or not 1 <= reset_month <= loan.term_months:
         raise ValueError("Rate reset month must be within the original mortgage term.")
+    scheduled_rates = {1: loan.annual_rate}
+    for change in rate_changes:
+        if type(change.month) is not int or not 2 <= change.month <= loan.term_months:
+            raise ValueError("Scheduled rate changes must be within months 2 to the end of the term.")
+        if change.month in scheduled_rates:
+            raise ValueError("Only one scheduled rate change is allowed per month.")
+        _validate_amount(change.annual_rate, "Scheduled annual rate", 0, 100)
+        scheduled_rates[change.month] = change.annual_rate
+    if rate_increase and reset_month not in scheduled_rates:
+        previous = max(month for month in scheduled_rates if month < reset_month)
+        scheduled_rates[reset_month] = scheduled_rates[previous]
+    effective_rates = {
+        month: rate + (rate_increase if month >= reset_month else 0)
+        for month, rate in sorted(scheduled_rates.items())
+    }
+    for rate in effective_rates.values():
+        _validate_amount(rate, "Rate after increase", 0, 100)
 
     balance = loan.principal
-    annual_rate = loan.annual_rate
+    annual_rate = effective_rates[1]
     payment = monthly_payment(balance, annual_rate, loan.term_months)
     initial_payment = payment
     schedule = []
     for month in range(1, loan.term_months + 1):
-        if rate_increase and month == reset_month:
-            annual_rate += rate_increase
+        if month in effective_rates and annual_rate != effective_rates[month]:
+            annual_rate = effective_rates[month]
             payment = monthly_payment(balance, annual_rate, loan.term_months - month + 1)
-            if month == 1:
-                initial_payment = payment
 
         interest = balance * (annual_rate / 1200)
         amount_due = balance + interest
@@ -139,6 +160,39 @@ class Affordability:
     payment_budget: float
     payment_headroom: float
     budget_loan: float
+    net_cash_remaining: float | None
+
+
+@dataclass(frozen=True)
+class BorrowingLimits:
+    ltv: float
+    lti: float | None
+    repayment: float
+
+    @property
+    def binding(self) -> tuple[str, float]:
+        limits = [("Loan-to-value", self.ltv), ("Repayment affordability", self.repayment)]
+        if self.lti is not None:
+            limits.append(("Loan-to-income", self.lti))
+        return min(limits, key=lambda limit: limit[1])
+
+
+def borrowing_limits(
+    loan: Mortgage,
+    gross_annual_income: float,
+    ltv_limit: float,
+    lti_limit: float | None,
+    affordability: Affordability,
+) -> BorrowingLimits:
+    _validate_amount(gross_annual_income, "Gross annual income", 0.01, 100_000_000)
+    _validate_amount(ltv_limit, "LTV reference", 0, 100)
+    if lti_limit is not None:
+        _validate_amount(lti_limit, "LTI reference", 0, 100)
+    return BorrowingLimits(
+        ltv=loan.property_value * ltv_limit / 100,
+        lti=None if lti_limit is None else gross_annual_income * lti_limit,
+        repayment=affordability.budget_loan,
+    )
 
 
 def assess_affordability(
@@ -147,21 +201,35 @@ def assess_affordability(
     monthly_commitments: float,
     gross_debt_limit: float,
     rate_increase: float = 0,
+    *,
+    net_annual_income: float | None = None,
+    monthly_living_expenses: float = 0,
 ) -> Affordability:
-    """Screen gross debt service at today's balance, including an optional immediate shock."""
+    """Screen both gross debt service and net cash flow at today's balance."""
     _validate_amount(gross_annual_income, "Gross annual income", 0.01, 100_000_000)
     _validate_amount(monthly_commitments, "Monthly commitments", 0, 100_000_000)
     _validate_amount(gross_debt_limit, "Debt service limit", 0, 100)
+    _validate_amount(monthly_living_expenses, "Monthly living expenses", 0, 100_000_000)
+    if net_annual_income is not None:
+        _validate_amount(net_annual_income, "Net annual income", 0, gross_annual_income)
+    elif monthly_living_expenses:
+        raise ValueError("Net annual income is required when entering living expenses.")
     _validate_amount(rate_increase, "Rate increase", 0, 100)
     _validate_amount(loan.annual_rate + rate_increase, "Rate after increase", 0, 100)
     gross_monthly = gross_annual_income / 12
     debt = monthly_payment(loan.principal, loan.annual_rate + rate_increase, loan.term_months)
-    budget = max(0.0, gross_monthly * gross_debt_limit / 100 - monthly_commitments)
+    gross_budget = gross_monthly * gross_debt_limit / 100 - monthly_commitments
+    net_budget = None if net_annual_income is None else (
+        net_annual_income / 12 - monthly_commitments - monthly_living_expenses
+    )
+    available = gross_budget if net_budget is None else min(gross_budget, net_budget)
+    budget = max(0.0, available)
     return Affordability(
         loan_to_income=loan.principal / gross_annual_income,
         monthly_debt=debt + monthly_commitments,
         debt_to_income=(debt + monthly_commitments) * 100 / gross_monthly,
         payment_budget=budget,
-        payment_headroom=gross_monthly * gross_debt_limit / 100 - monthly_commitments - debt,
+        payment_headroom=available - debt,
         budget_loan=budget / monthly_payment(1, loan.annual_rate + rate_increase, loan.term_months),
+        net_cash_remaining=None if net_budget is None else net_budget - debt,
     )

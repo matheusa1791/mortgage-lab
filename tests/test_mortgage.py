@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from mortgage import Mortgage, assess_affordability, monthly_payment, project
+from mortgage import Mortgage, RateChange, assess_affordability, borrowing_limits, monthly_payment, project
 
 
 def test_standard_payment_and_totals_against_worked_example():
@@ -120,3 +120,62 @@ def test_invalid_simulation(options):
 def test_below_minimum_affordability_income_is_invalid():
     with pytest.raises(ValueError, match="income"):
         assess_affordability(Mortgage(200_000, 20_000, 3, 360), 0, 100, 35)
+
+
+def test_fixed_expiry_recasts_at_lower_rate_then_applies_later_shock():
+    loan = Mortgage(250_000, 50_000, 5, 300)
+    baseline = project(loan)
+    result = project(loan, rate_changes=(RateChange(37, 3), RateChange(61, 3.5)),
+                     rate_increase=1, reset_month=49)
+    assert result.schedule[:36] == baseline.schedule[:36]
+    for month, rate in [(37, 3), (49, 4), (61, 4.5)]:
+        row = result.schedule[month - 1]
+        assert row.annual_rate == rate
+        assert row.scheduled_payment == pytest.approx(
+            monthly_payment(row.opening_balance, rate, loan.term_months - month + 1)
+        )
+    assert result.schedule[-1].closing_balance == 0
+
+
+def test_rate_reset_and_shock_can_take_effect_in_the_same_month():
+    loan = Mortgage(200_000, 20_000, 98, 120)
+    result = project(loan, rate_changes=(RateChange(13, 3),), rate_increase=3, reset_month=13)
+    assert result.schedule[11].annual_rate == 98
+    assert result.schedule[12].annual_rate == 6
+    with pytest.raises(ValueError, match="Only one"):
+        project(loan, rate_changes=(RateChange(13, 3), RateChange(13, 4)))
+
+
+def test_net_living_costs_can_bind_affordability_and_combined_limit():
+    loan = Mortgage(200_000, 20_000, 0, 120)
+    result = assess_affordability(loan, 72_000, 500, 35,
+                                  net_annual_income=48_000, monthly_living_expenses=2_500)
+    assert result.payment_budget == 1_000
+    assert result.net_cash_remaining == -500
+    assert result.payment_headroom == -500
+    limits = borrowing_limits(loan, 72_000, 90, 4, result)
+    assert limits.ltv == 180_000
+    assert limits.lti == 288_000
+    assert limits.binding == ("Repayment affordability", pytest.approx(120_000))
+
+
+def test_combined_limit_can_bind_on_ltv_or_lti_and_omit_buy_to_let_lti():
+    loan = Mortgage(300_000, 60_000, 0, 360)
+    result = assess_affordability(loan, 40_000, 0, 100,
+                                  net_annual_income=36_000, monthly_living_expenses=1_000)
+    assert borrowing_limits(loan, 40_000, 90, 4, result).binding == ("Loan-to-income", 160_000)
+    buy_to_let = borrowing_limits(loan, 40_000, 70, None, result)
+    assert buy_to_let.lti is None
+    assert buy_to_let.binding == ("Loan-to-value", 210_000)
+
+
+def test_net_income_validation_and_zero_budget():
+    loan = Mortgage(200_000, 20_000, 3, 360)
+    with pytest.raises(ValueError, match="Net annual income"):
+        assess_affordability(loan, 60_000, 0, 35, net_annual_income=60_001)
+    with pytest.raises(ValueError, match="Net annual income"):
+        assess_affordability(loan, 60_000, 0, 35, monthly_living_expenses=100)
+    result = assess_affordability(loan, 60_000, 50, 35, net_annual_income=0)
+    assert result.payment_budget == 0
+    assert result.budget_loan == 0
+    assert result.net_cash_remaining < 0
