@@ -1,0 +1,87 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
+
+:root {
+  --navy: #132541;
+  --blue: #2357c6;
+  --muted: #536786;
+  --line: #e0e8f4;
+  --surface: #fff;
+}
+
+.stApp { font-family: "DM Sans", sans-serif; }
+.stApp h1, .stApp h2, .stApp h3, .brand, .metric-value {
+  font-family: Manrope, "DM Sans", sans-serif;
+}
+[data-testid="stHeader"] { height: 2rem; background: transparent; }
+[data-testid="stMainBlockContainer"] { max-width: 1280px; padding: 2.45rem 2.2rem 2rem; }
+[data-testid="stVerticalBlock"] { gap: .9rem; }
+[data-testid="stVerticalBlockBorderWrapper"] { background: white; }
+.st-key-loan_inputs, .st-key-balance_panel, .st-key-breakdown_panel,
+.st-key-comparison_chart, .st-key-simulation_controls, .st-key-simulation_chart,
+.st-key-affordability_controls {
+  background: white; border-radius: 16px;
+}
+.mast {
+  display: flex; align-items: center; justify-content: space-between; gap: .8rem;
+  color: var(--navy); margin: 0 0 .1rem;
+}
+.brand { display: flex; align-items: center; gap: .65rem; font-size: 1.13rem; font-weight: 800; }
+.brand-mark {
+  color: white; background: var(--blue); border-radius: 9px; width: 35px; height: 35px;
+  display: grid; place-items: center; font-size: 1.02rem; font-weight: 800;
+}
+.market { color: var(--muted); font-size: .83rem; font-weight: 700; text-align: right; }
+.hero {
+  position: relative; overflow: hidden; isolation: isolate;
+  background: linear-gradient(110deg, #10203c 5%, #18396b 66%, #2357a5 100%);
+  border: 1px solid #224475; border-radius: 19px; color: white; padding: 1.85rem 2.15rem;
+}
+.hero::before, .hero::after {
+  content: ""; z-index: -1; position: absolute; pointer-events: none; border-radius: 50%;
+  width: 330px; height: 330px; right: 3%; top: -63px; border: 1px solid #739ff05c;
+  box-shadow: 0 0 0 28px #739ff020, 0 0 0 58px #739ff019, 0 0 0 88px #739ff014;
+}
+.hero::after { right: -14%; top: -149px; opacity: .8; }
+.hero h1 {
+  margin: 0; padding: 0; color: white; letter-spacing: -.045em; font-weight: 800;
+  font-size: clamp(2rem, 3.8vw, 3.25rem); line-height: 1.12;
+}
+.hero p { margin: .55rem 0 0; color: #e3edff; max-width: 34rem; font-size: .98rem; }
+.section-title { margin: 0; padding: 0; color: var(--navy); font-size: 1.12rem; font-weight: 800; }
+.section-copy { margin: .2rem 0 0; color: var(--muted); font-size: .88rem; }
+.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; }
+.stat {
+  min-width: 0; border-radius: 13px; padding: .85rem 1rem; background: white;
+  border: 1px solid var(--line); box-shadow: 0 3px 7px #122c5605;
+}
+.stat.primary { background: #eaf1ff; border-color: #cbdcff; }
+.metric-label { font-weight: 700; font-size: .83rem; color: var(--muted); }
+.metric-value {
+  color: var(--navy); font-weight: 800; font-size: clamp(1.02rem, 2.05vw, 1.65rem);
+  letter-spacing: -.055em; overflow-wrap: anywhere; margin: .13rem 0;
+  font-variant-numeric: tabular-nums;
+}
+.primary .metric-value { color: #1447a8; }
+.metric-detail { color: var(--muted); font-size: .77rem; }
+.legend-row {
+  display: flex; gap: .5rem; align-items: center; color: var(--muted);
+  font-size: .85rem; padding: .2rem .15rem;
+}
+.legend-row strong { margin-left: auto; color: var(--navy); }
+.swatch { width: .68rem; height: .68rem; border-radius: 50%; display: inline-block; }
+.swatch.principal { background: #132541; }
+.swatch.interest { background: #87afff; }
+[data-testid="stNumberInput"] label p { font-size: .86rem; font-weight: 700; }
+[data-testid="stNumberInput"] [data-baseweb="input"] { background: #f5f8fe; }
+[data-testid="stTabs"] button[role="tab"] { padding-inline: .5rem; }
+[data-testid="stTabs"] button[role="tab"] p { font-weight: 700; font-size: .9rem; }
+.footer { border-top: 1px solid var(--line); padding-top: .65rem; color: var(--muted); font-size: .78rem; }
+
+@media (max-width: 720px) {
+  [data-testid="stMainBlockContainer"] { padding: 2.25rem 1rem 1.25rem; }
+  .hero { padding: 1.4rem; }
+  .hero::before, .hero::after { opacity: .36; right: -188px; }
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+  .stat { padding: .7rem .75rem; }
+  .market { font-size: .76rem; }
+}
