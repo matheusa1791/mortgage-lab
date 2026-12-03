@@ -1,5 +1,7 @@
 # Mortgage Lab
 
+[Try the live dashboard](https://mortgage-lab.streamlit.app/)
+
 A Python dashboard for exploring Irish residential mortgage repayments. Compare borrowing options, see how a rate increase changes the repayment, and check how existing commitments affect the household budget.
 
 ![Mortgage Lab overview with mortgage inputs, key figures and repayment charts](docs/screenshots/overview.png)
